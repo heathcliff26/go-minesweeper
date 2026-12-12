@@ -167,7 +167,13 @@ func (b *Builder) build() error {
 	args := []string{"build"}
 	env := os.Environ()
 
-	ldFlags := extractLdflagsFromGoFlags()
+	arch := targetArch()
+	if p := util.SplitSlash(osTarget); len(p) == 2 && p[0] == goos.Darwin && p[1] != "" {
+		osTarget, arch = p[0], p[1]
+		env = append(env, "GOARCH="+arch)
+	}
+
+	ldFlags, env := util.ExtractLdflagsFromGoFlags(env)
 	if osTarget == goos.Windows {
 		ldFlags += " -H=windowsgui"
 	}
@@ -187,20 +193,12 @@ func (b *Builder) build() error {
 
 	if !goos.IsWeb(osTarget) {
 		env = append(env, "CGO_ENABLED=1") // in case someone is trying to cross-compile...
-		b.applyCAndLDFlags(&env, osTarget)
+		b.applyCAndLDFlags(&env, osTarget, arch)
 	} else {
 		env = append(env, "CGO_ENABLED=0") // CGO is not available in WebAssembly
 	}
 
-	// handle build tags
-	tags := b.tags
-	if b.release {
-		tags = append(tags, "release")
-	}
-	if ok, set := b.Migrations["fyneDo"]; ok && set {
-		tags = append(tags, "migrated_fynedo")
-	}
-	if len(tags) > 0 {
+	if tags := b.buildTags(); len(tags) > 0 {
 		args = append(args, "-tags", util.JoinComma(tags))
 	}
 
@@ -225,6 +223,18 @@ func (b *Builder) build() error {
 		fmt.Fprintln(os.Stderr, string(out))
 	}
 	return err
+}
+
+// buildTags returns the build tags requested by the user plus those implied by the build options.
+func (b *Builder) buildTags() []string {
+	tags := b.tags
+	if b.release {
+		tags = append(tags, "release")
+	}
+	if ok, set := b.Migrations["fyneDo"]; ok && set {
+		tags = append(tags, "migrated_fynedo")
+	}
+	return tags
 }
 
 func (b *Builder) computeSrcDir() (string, error) {
@@ -355,13 +365,12 @@ func relPath(path string) string {
 	return rel
 }
 
-func (b *Builder) applyCAndLDFlags(env *[]string, os string) {
+func (b *Builder) applyCAndLDFlags(env *[]string, os, arch string) {
 	cflags := []string{baseCFLAGSRegular}
 	if b.release {
 		cflags[0] = baseCFLAGSRelease
 	}
 
-	arch := targetArch()
 	cflagsHardening := hardeningCFlagsLookup(ccVersion(), os, arch)
 	if cflagsHardening != "" {
 		cflags = append(cflags, cflagsHardening)
@@ -484,38 +493,6 @@ func appendEnv(env *[]string, varName, value string) {
 	}
 
 	*env = append(*env, varName+"="+value)
-}
-
-const (
-	goflagsEnvKey = "GOFLAGS"
-)
-
-func extractLdflagsFromGoFlags() string {
-	goFlags := os.Getenv(goflagsEnvKey)
-
-	ldFlags, goFlags := extractLdFlags(goFlags)
-	if goFlags != "" {
-		os.Setenv(goflagsEnvKey, goFlags)
-	} else {
-		os.Unsetenv(goflagsEnvKey)
-	}
-
-	return ldFlags
-}
-
-func extractLdFlags(goFlags string) (string, string) {
-	if goFlags == "" {
-		return "", ""
-	}
-	var ldflags, newGoFlags []string
-	for _, flag := range strings.Fields(goFlags) {
-		if strings.HasPrefix(flag, "-ldflags=") {
-			ldflags = append(ldflags, strings.TrimPrefix(flag, "-ldflags="))
-		} else {
-			newGoFlags = append(newGoFlags, flag)
-		}
-	}
-	return util.JoinSpace(ldflags), util.JoinSpace(newGoFlags)
 }
 
 func normaliseVersion(str string) string {

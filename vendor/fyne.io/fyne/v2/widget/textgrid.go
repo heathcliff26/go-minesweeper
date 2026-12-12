@@ -5,10 +5,12 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/internal/async"
+	"fyne.io/fyne/v2/internal/cache"
 	"fyne.io/fyne/v2/internal/painter"
 	"fyne.io/fyne/v2/internal/widget"
 	"fyne.io/fyne/v2/theme"
@@ -125,16 +127,23 @@ func (t *TextGrid) CursorLocationForPosition(p fyne.Position) (row, col int) {
 //
 // Since: 2.7
 func (t *TextGrid) ScrollToTop() {
+	if t.scroll.Offset.IsZero() {
+		return
+	}
+
 	t.scroll.ScrollToTop()
-	t.Refresh()
+	// setting the offset directly does not notify the scroller's listener, so update the rows ourselves
+	if f := t.scroll.OnScrolled; f != nil {
+		f(t.scroll.Offset)
+	}
 }
 
 // ScrollToBottom will scroll content to container bottom - to show latest info which end user just added
 //
 // Since: 2.7
 func (t *TextGrid) ScrollToBottom() {
+	t.Refresh() // make sure any new rows have been measured before we look for the bottom
 	t.scroll.ScrollToBottom()
-	t.Refresh()
 }
 
 // PositionForCursorLocation returns the relative position in this TextGrid for the cell at position row, col.
@@ -490,7 +499,13 @@ func (t *textGridRenderer) Refresh() {
 	}
 
 	canvas.Refresh(t.text.text.super())
-	t.text.Refresh()
+	if t.text.text.Scroll == widget.ScrollNone {
+		t.text.Refresh()
+		return
+	}
+
+	// the scroller will resize our content if the rows have changed, then refresh it
+	t.scroll.Refresh()
 }
 
 type textGridContent struct {
@@ -694,6 +709,7 @@ func (t *textGridRow) appendTextCell(str rune) {
 
 	bg := canvas.NewRectangle(color.Transparent)
 
+	cache.OverrideThemeMatchingScope(text, t.text.text)
 	t.objects = append(t.objects, bg, text)
 }
 
@@ -735,9 +751,10 @@ func (t *textGridRow) setCellRune(str rune, pos int, style, rowStyle TextGridSty
 		fg = rowStyle.TextColor()
 	}
 
-	newStr := string(str)
-	if text.Text != newStr || text.Color != fg || textStyle != text.TextStyle {
-		text.Text = newStr
+	var buf [utf8.UTFMax]byte
+	runeBytes := buf[:utf8.EncodeRune(buf[:], str)]
+	if text.Text != string(runeBytes) || text.Color != fg || textStyle != text.TextStyle {
+		text.Text = string(runeBytes)
 		text.Color = fg
 		text.TextStyle = textStyle
 		text.Refresh()
