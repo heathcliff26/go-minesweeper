@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"image/color"
 	"image/draw"
+	"maps"
 	"math"
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/go-text/render"
 	"github.com/go-text/typesetting/di"
@@ -114,6 +116,7 @@ func lookupFaces(theme, fallback fyne.Resource, additional []fyne.Resource, fami
 	if local != nil {
 		faces.addFace(local)
 	}
+	faces.fixed = len(faces.faces)
 
 	return faces
 }
@@ -127,7 +130,7 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 			if face == nil {
 				face = loadMeasureFont(theme.TextFont())
 			}
-			faces := &dynamicFontMap{family: source.Name(), faces: []*font.Face{face}}
+			faces := &dynamicFontMap{family: source.Name(), faces: []*font.Face{face}, fixed: 1}
 
 			val = &FontCacheItem{Fonts: faces}
 			fontCustomCache.Store(source, val)
@@ -135,17 +138,16 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 		return val
 	}
 
-	scope := ""
+	id := cacheID{style: style}
 	if o != nil { // for overridden themes get the cache key right
-		scope = cache.WidgetScopeID(o)
+		id.scope = cache.WidgetScopeID(o)
 	}
 
-	val, ok := fontCache.Load(cacheID{style: style, scope: scope})
+	val, ok := fontCache.Load(id)
 	if !ok {
-		var faces *dynamicFontMap
-
 		th := theme.CurrentForWidget(o)
 		font1 := th.Font(style)
+		var faces *dynamicFontMap
 
 		// Skip any nil fallback fonts — they can be nil when built with
 		// -tags no_emoji, and the lookupFaces loop expects non-nil entries.
@@ -171,17 +173,17 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 			f1 := loadMeasureFont(th)
 
 			if th == fallback {
-				faces = &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{f1}}
+				faces = &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{f1}, fixed: 1}
 			} else {
 				f2 := loadMeasureFont(fallback)
-				faces = &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{f1, f2}}
+				faces = &dynamicFontMap{family: fontscan.SansSerif, faces: []*font.Face{f1, f2}, fixed: 2}
 			}
 		default:
 			faces = lookupFaces(font1, theme.DefaultTextFont(), fallbacks, fontscan.SansSerif, style)
 		}
 
 		val = &FontCacheItem{Fonts: faces}
-		fontCache.Store(cacheID{style: style, scope: scope}, val)
+		fontCache.Store(id, val)
 	}
 
 	return val
@@ -194,6 +196,33 @@ func ClearFontCache() {
 
 	runBufferMut.Lock()
 	clear(shapeCache)
+	runBufferMut.Unlock()
+}
+
+// ReleaseFontScope drops the faces cached for a theme scope that is no longer in use,
+// and the strings shaped with them.
+func ReleaseFontScope(scope string) {
+	if scope == "" {
+		return
+	}
+	var released []*dynamicFontMap
+	fontCache.Range(func(id cacheID, item *FontCacheItem) bool {
+		if id.scope == scope {
+			fontCache.Delete(id)
+			if faces, ok := item.Fonts.(*dynamicFontMap); ok {
+				released = append(released, faces)
+			}
+		}
+		return true
+	})
+	if len(released) == 0 {
+		return
+	}
+
+	runBufferMut.Lock()
+	maps.DeleteFunc(shapeCache, func(key shapeKey, _ *shapedString) bool {
+		return slices.Contains(released, key.faces)
+	})
 	runBufferMut.Unlock()
 }
 
@@ -245,13 +274,22 @@ func MeasureString(f shaping.Fontmap, s string, textSize float32, style fyne.Tex
 // RenderedTextSize looks up how big a string would be if drawn on screen.
 // It also returns the distance from top to the text baseline.
 func RenderedTextSize(text string, fontSize float32, style fyne.TextStyle, source fyne.Resource) (size fyne.Size, baseline float32) {
-	size, base := cache.GetFontMetrics(text, fontSize, style, source)
+	return RenderedTextSizeFor(nil, text, fontSize, style, source)
+}
+
+// RenderedTextSizeFor measures text in the fonts of the theme scope o is in.
+func RenderedTextSizeFor(o fyne.CanvasObject, text string, fontSize float32, style fyne.TextStyle, source fyne.Resource) (size fyne.Size, baseline float32) {
+	scope := ""
+	if o != nil {
+		scope = cache.WidgetScopeID(o)
+	}
+	size, base := cache.GetFontMetrics(text, fontSize, style, source, scope)
 	if base != 0 {
 		return size, base
 	}
 
-	size, base = measureText(text, fontSize, style, source)
-	cache.SetFontMetrics(text, fontSize, style, source, size, base)
+	size, base = measureText(text, fontSize, style, source, o)
+	cache.SetFontMetrics(text, fontSize, style, source, scope, size, base)
 	return size, base
 }
 
@@ -263,8 +301,8 @@ func float32ToFixed266(f float32) fixed.Int26_6 {
 	return fixed.Int26_6(float64(f) * (1 << 6))
 }
 
-func measureText(text string, fontSize float32, style fyne.TextStyle, source fyne.Resource) (fyne.Size, float32) {
-	face := CachedFontFace(style, source, nil)
+func measureText(text string, fontSize float32, style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObject) (fyne.Size, float32) {
+	face := CachedFontFace(style, source, o)
 	return MeasureString(face.Fonts, text, fontSize, style)
 }
 
@@ -377,6 +415,11 @@ func shapeString(faces shaping.Fontmap, s string, textSize fixed.Int26_6) *shape
 		}
 	}
 
+	runes := []rune(s)
+	if key.faces != nil {
+		faces = key.faces.pinCJK(runes)
+	}
+
 	in := shaping.Input{
 		Text:      []rune{' '},
 		RunStart:  0,
@@ -387,7 +430,6 @@ func shapeString(faces shaping.Fontmap, s string, textSize fixed.Int26_6) *shape
 	}
 	shaped := &shapedString{space: shaper.Shape(in)}
 
-	runes := []rune(s)
 	in.Text = runes
 	in.RunStart = 0
 	in.RunEnd = len(runes)
@@ -445,6 +487,7 @@ func layoutRun(out shaping.Output, x, scale float32, cb func(shaping.Output, flo
 
 			adv = 0
 			start = i + 1
+			continue
 		}
 		adv += g.Advance
 	}
@@ -563,6 +606,36 @@ func (f fixedFontMap) ResolveFace(rune) *font.Face {
 	return f.face
 }
 
+// cjkFontMap is a [shaping.Fontmap] that draws CJK runes in one face.
+type cjkFontMap struct {
+	*dynamicFontMap
+	cjk *font.Face
+}
+
+func (c cjkFontMap) ResolveFace(r rune) *font.Face {
+	if isCJK(r) {
+		return c.cjk
+	}
+	return c.dynamicFontMap.ResolveFace(r)
+}
+
+const (
+	hangulJamoStart   = 0x1100 // the first CJK block, Hangul Jamo
+	cjkSymbolsStart   = 0x3000
+	cjkSymbolsEnd     = 0x303f
+	fullwidthFormsLow = 0xff00
+	fullwidthFormsHi  = 0xffef
+)
+
+// isCJK reports whether r is a Han, Hiragana, Katakana or Hangul letter, or CJK punctuation.
+func isCJK(r rune) bool {
+	if r < hangulJamoStart {
+		return false
+	}
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) ||
+		r >= cjkSymbolsStart && r <= cjkSymbolsEnd || r >= fullwidthFormsLow && r <= fullwidthFormsHi
+}
+
 type FontCacheItem struct {
 	Fonts shaping.Fontmap
 }
@@ -584,6 +657,7 @@ func (n noopLogger) Printf(string, ...any) {}
 type dynamicFontMap struct {
 	faces  []*font.Face
 	family string
+	fixed  int // how many of faces were set up with the map, before lookups added any
 }
 
 func (d *dynamicFontMap) ResolveFace(r rune) *font.Face {
@@ -600,6 +674,46 @@ func (d *dynamicFontMap) ResolveFace(r rune) *font.Face {
 	}
 
 	return d.faces[0]
+}
+
+// pinCJK returns the font map to shape text with. The CJK runes of text are
+// resolved to a font each. If that gives more than one font, the map returned
+// draws all of them with the first of those fonts that has every one of them,
+// so a string is not split between fonts of different regional forms.
+//
+// d itself is returned, and each rune keeps the font it resolves to, if the
+// runes come from one font, if one of them is drawn by a font set up with the
+// map, or if no single font has them all. Runes that no font has are ignored.
+func (d *dynamicFontMap) pinCJK(text []rune) shaping.Fontmap {
+	var used []*font.Face
+	var cjk []rune
+	for _, r := range text {
+		if !isCJK(r) {
+			continue
+		}
+
+		face := d.ResolveFace(r)
+		if _, ok := face.NominalGlyph(r); !ok {
+			continue // no font draws it
+		}
+		if slices.Index(d.faces, face) < d.fixed {
+			return d
+		}
+		if !slices.Contains(used, face) {
+			used = append(used, face)
+		}
+		cjk = append(cjk, r)
+	}
+	if len(used) < 2 {
+		return d
+	}
+
+	for _, face := range d.faces {
+		if slices.Contains(used, face) && coversSequence(face, cjk) {
+			return cjkFontMap{dynamicFontMap: d, cjk: face}
+		}
+	}
+	return d
 }
 
 func (d *dynamicFontMap) addFace(f *font.Face) {
