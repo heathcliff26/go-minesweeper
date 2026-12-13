@@ -1,5 +1,16 @@
 # Changelog
 
+Version v0.12.3
+--------------------
+Released: 2026-12-13
+
+🐛 Bug Fixes:
+- *(deps)* Update gomod
+
+⚙️ Miscellaneous Tasks:
+- Synced file(s) with heathcliff26/ci
+- *(builder)* Update image go-fyne-ci to v202612101807
+
 Version v0.12.2
 --------------------
 Released: 2026-11-13
@@ -17,6 +28,7 @@ Released: 2026-11-13
 - Synced file(s) with heathcliff26/ci
 - *(ci)* Remove gemfury job
 - *(builder)* Update image go-fyne-ci to v202611121610
+- *(release)* Update changelog for v0.12.2
 
 Version v0.12.1
 --------------------

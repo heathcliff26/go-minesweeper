@@ -51,6 +51,15 @@
     <color type="primary" scheme_preference="dark">#03228a</color>
   </branding>
   <releases>
+    <release type="stable" version="v0.12.3" date="2026-12-13T00:00:00Z">
+      <description>
+        <p>🐛 Bug Fixes:</p>
+        <p>*(deps)* Update gomod</p>
+        <p>⚙️ Miscellaneous Tasks:</p>
+        <p>Synced file(s) with heathcliff26/ci</p>
+        <p>*(builder)* Update image go-fyne-ci to v202612101807</p>
+      </description>
+    </release>
     <release type="stable" version="v0.12.2" date="2026-11-13T00:00:00Z">
       <description>
         <p>🐛 Bug Fixes:</p>
@@ -64,6 +73,7 @@
         <p>Synced file(s) with heathcliff26/ci</p>
         <p>*(ci)* Remove gemfury job</p>
         <p>*(builder)* Update image go-fyne-ci to v202611121610</p>
+        <p>*(release)* Update changelog for v0.12.2</p>
       </description>
     </release>
     <release type="stable" version="v0.12.1" date="2026-10-15T00:00:00Z">
